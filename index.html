@@ -59,6 +59,14 @@
 
   #wateroverlay { position:absolute; inset:0; background:rgba(25,70,170,.34); display:none; }
 
+  #fallbackHint { position:absolute; left:50%; bottom:80px; transform:translateX(-50%);
+    color:#fff; font-size:12.5px; text-shadow:1px 1px 0 #000; background:rgba(0,0,0,.5);
+    padding:6px 14px; border:1px solid rgba(255,255,255,.3); display:none; white-space:nowrap; }
+  #btnMenu { position:absolute; right:12px; top:12px; pointer-events:auto; display:none;
+    font-family:inherit; font-size:13px; font-weight:bold; color:#fff; background:rgba(30,30,30,.75);
+    border:2px solid rgba(255,255,255,.35); padding:6px 14px; cursor:pointer; z-index:20; }
+  #btnMenu:hover { background:rgba(60,60,60,.85); }
+
   /* ---------- 暂停菜单 ---------- */
   .overlay { position:fixed; inset:0; background:rgba(10,10,14,.72); z-index:50;
     display:flex; align-items:center; justify-content:center; }
@@ -101,6 +109,8 @@
   <div id="toast"></div>
   <div id="hint"></div>
   <div id="wateroverlay"></div>
+  <div id="fallbackHint">🖱 按住拖动=转视角 · 左键单击=挖掘 · 右键=放置 · Esc=菜单</div>
+  <button id="btnMenu">☰ 菜单</button>
 </div>
 
 <div id="pause" class="overlay hidden">
@@ -108,6 +118,7 @@
     <h1>⛏ 像素沙盒</h1>
     <div class="sub">挖掘 · 建造 · 探索 —— 你的像素世界</div>
     <button id="btnResume">▶ 继续游戏</button>
+    <button id="btnDragMode">🖱 拖拽视角模式（免鼠标锁定，推荐预览窗口使用）</button>
     <button id="btnSave">💾 手动存档</button>
     <button id="btnExportLog">📄 导出操作日志 (.txt)</button>
     <label class="switchline"><input type="checkbox" id="chkLog" checked> 记录操作日志（游戏内 L 键切换）</label>
@@ -967,27 +978,48 @@ function selectSlot(i) {
 // ---------------- 指针锁定 / 暂停菜单 ----------------
 var pauseEl = document.getElementById('pause');
 var hintEl = document.getElementById('hint');
+var fallbackHintEl = document.getElementById('fallbackHint');
+var btnMenuEl = document.getElementById('btnMenu');
 var locked = false;
 var fallbackMode = false;   // 指针锁定不可用时的拖拽视角模式
+var resumeRequested = false;
 var dragging = false, dragMoved = false, lastMX = 0, lastMY = 0;
+var lockTimer = null;
 
 function showPause(v) { pauseEl.classList.toggle('hidden', !v); }
-function requestLock() {
-  try {
-    var p = renderer.domElement.requestPointerLock();
-    if (p && p.catch) p.catch(function() { enableFallback(); });
-  } catch (e) { enableFallback(); }
-}
+
 function enableFallback() {
   if (fallbackMode) return;
   fallbackMode = true;
-  hintEl.textContent = '当前环境不支持鼠标锁定：拖动鼠标转视角 · 左键单击挖掘 · 右键放置';
-  hintEl.style.display = 'block';
-  setTimeout(function() { hintEl.style.display = 'none'; }, 5000);
+  clearTimeout(lockTimer);
+  if (started && resumeRequested) showPause(false);   // 锁定失败时自动进入游戏，不再卡在菜单
+  toast('已进入拖拽视角模式：按住鼠标拖动转视角');
 }
+
+function requestLock() {
+  resumeRequested = true;
+  var settled = false;
+  function fail() {
+    if (settled) return;
+    settled = true;
+    enableFallback();
+  }
+  try {
+    var p = renderer.domElement.requestPointerLock();
+    if (p && p.catch) p.catch(fail);
+  } catch (e) { fail(); return; }
+  // 双保险：部分环境锁定失败不触发 error 事件，超时兜底
+  clearTimeout(lockTimer);
+  lockTimer = setTimeout(function() {
+    if (document.pointerLockElement !== renderer.domElement) fail();
+  }, 700);
+}
+
 document.addEventListener('pointerlockchange', function() {
   locked = document.pointerLockElement === renderer.domElement;
   if (locked) {
+    clearTimeout(lockTimer);
+    lastCX = null; lastCY = null;   // 重新锁定时重置，避免视角跳变
     showPause(false);
     hintEl.style.display = 'none';
   } else if (started && !fallbackMode) {
@@ -1002,6 +1034,13 @@ document.getElementById('btnResume').addEventListener('click', function() {
   if (fallbackMode) { showPause(false); }
   else requestLock();
 });
+document.getElementById('btnDragMode').addEventListener('click', function() {
+  ensureAudio();
+  resumeRequested = true;
+  fallbackMode = true;
+  showPause(false);
+});
+btnMenuEl.addEventListener('click', function() { showPause(true); });
 document.getElementById('btnSave').addEventListener('click', function() {
   saveWorld(true);
   toast('存档完成');
@@ -1017,6 +1056,11 @@ document.getElementById('btnReset').addEventListener('click', function() {
 // ---------------- 输入 ----------------
 document.addEventListener('keydown', function(e) {
   if (e.code === 'F3') { e.preventDefault(); debugOn = !debugOn; debugEl.style.display = debugOn ? 'block' : 'none'; return; }
+  // 拖拽模式下用 Esc 打开/关闭菜单（无指针锁定时浏览器不会拦截 Esc）
+  if (e.code === 'Escape' && started && fallbackMode) {
+    showPause(pauseEl.classList.contains('hidden'));
+    return;
+  }
   if (e.code === 'Space' && (locked || fallbackMode)) e.preventDefault();
   keys[e.code] = true;
   if (!started) return;
@@ -1052,14 +1096,22 @@ function toggleFly() {
   toast('飞行模式：' + (player.fly ? '开' : '关'));
 }
 
+var lastCX = null, lastCY = null;
 document.addEventListener('mousemove', function(e) {
   if (locked) {
-    yaw -= e.movementX * 0.0022;
-    pitch -= e.movementY * 0.0022;
-    pitch = Math.max(-1.55, Math.min(1.55, pitch));
+    // 优先用 movementX/Y；部分环境（预览面板注入鼠标）movement 恒为 0，改用 clientX/Y 差值兜底
+    var dx = e.movementX || 0, dy = e.movementY || 0;
+    if (lastCX !== null && !dx && !dy) { dx = e.clientX - lastCX; dy = e.clientY - lastCY; }
+    lastCX = e.clientX; lastCY = e.clientY;
+    if (dx || dy) {
+      yaw -= dx * 0.0022;
+      pitch -= dy * 0.0022;
+      pitch = Math.max(-1.55, Math.min(1.55, pitch));
+    }
   } else if (fallbackMode && dragging) {
-    yaw -= (e.clientX - lastMX) * 0.005;
-    pitch -= (e.clientY - lastMY) * 0.005;
+    // 抓取式拖拽：往右拖 → 视角往左转（像拖动整个世界）
+    yaw += (e.clientX - lastMX) * 0.0055;
+    pitch += (e.clientY - lastMY) * 0.0055;
     pitch = Math.max(-1.55, Math.min(1.55, pitch));
     if (Math.abs(e.clientX - lastMX) + Math.abs(e.clientY - lastMY) > 4) dragMoved = true;
     lastMX = e.clientX; lastMY = e.clientY;
@@ -1188,7 +1240,7 @@ function finish() {
   started = true;
   setLogOn(logOn);   // 同步日志面板初始显示状态
   window.__gameReady = true;
-  hintEl.textContent = '点击屏幕开始游戏';
+  hintEl.textContent = '点击「▶ 继续游戏」进入世界（预览窗口建议用拖拽模式）';
   hintEl.style.display = 'block';
   addLog('系统', '游戏启动完成');
 }
@@ -1216,6 +1268,11 @@ function loop() {
     updateParticles(dt);
     document.getElementById('wateroverlay').style.display = eyeInWater() ? 'block' : 'none';
 
+    // 拖拽模式的常驻提示与菜单按钮（仅在该模式下显示）
+    var inFallbackView = started && fallbackMode && !locked && pauseEl.classList.contains('hidden');
+    fallbackHintEl.style.display = inFallbackView ? 'block' : 'none';
+    btnMenuEl.style.display = inFallbackView ? 'block' : 'none';
+
     // 云飘动
     if (cloudTex) cloudTex.offset.x += dt * 0.0018;
 
@@ -1234,6 +1291,12 @@ function loop() {
 
   renderer.render(scene, camera);
 }
+
+// 调试钩子（供自动化测试读取状态）
+window.__dbg = function() {
+  return { started: started, locked: locked, fallbackMode: fallbackMode,
+           yaw: yaw, pitch: pitch, pauseHidden: pauseEl.classList.contains('hidden') };
+};
 
 // 自动存档
 setInterval(function() { if (started && dirty) saveWorld(false); }, 20000);
