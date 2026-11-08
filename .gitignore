@@ -1,0 +1,4 @@
+.workbuddy/
+.test/
+node_modules/
+*.png.tmp
