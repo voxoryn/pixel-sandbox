@@ -109,7 +109,7 @@
   <div id="toast"></div>
   <div id="hint"></div>
   <div id="wateroverlay"></div>
-  <div id="fallbackHint">🖱 按住拖动=转视角 · 左键单击=挖掘 · 右键=放置 · Esc=菜单</div>
+  <div id="fallbackHint">🖱 移动鼠标=转视角 · 左键长按=挖掘 · 右键=放置 · Esc=菜单</div>
   <button id="btnMenu">☰ 菜单</button>
 </div>
 
@@ -118,7 +118,7 @@
     <h1>⛏ 像素沙盒</h1>
     <div class="sub">挖掘 · 建造 · 探索 —— 你的像素世界</div>
     <button id="btnResume">▶ 继续游戏</button>
-    <button id="btnDragMode">🖱 拖拽视角模式（免鼠标锁定，推荐预览窗口使用）</button>
+    <button id="btnDragMode">🖱 鼠标跟随视角模式（免鼠标锁定，推荐预览窗口使用）</button>
     <button id="btnSave">💾 手动存档</button>
     <button id="btnExportLog">📄 导出操作日志 (.txt)</button>
     <label class="switchline"><input type="checkbox" id="chkLog" checked> 记录操作日志（游戏内 L 键切换）</label>
@@ -134,7 +134,7 @@
       · <b>L</b> —— 操作日志开关 &nbsp;|&nbsp; <b>F3</b> —— 调试信息<br>
       · 世界每 20 秒自动存档（浏览器本地），跨会话保留
     </div>
-    <div id="newtabnote">提示：若鼠标锁定不可用，可拖动鼠标转视角、左键单击挖掘、右键放置。</div>
+    <div id="newtabnote">提示：若鼠标锁定不可用，会自动进入鼠标跟随视角——移动鼠标即转视角、左键长按挖掘、右键放置。</div>
   </div>
 </div>
 
@@ -981,19 +981,23 @@ var hintEl = document.getElementById('hint');
 var fallbackHintEl = document.getElementById('fallbackHint');
 var btnMenuEl = document.getElementById('btnMenu');
 var locked = false;
-var fallbackMode = false;   // 指针锁定不可用时的拖拽视角模式
+var fallbackMode = false;   // 指针锁定不可用时的鼠标跟随视角模式
 var resumeRequested = false;
-var dragging = false, dragMoved = false, lastMX = 0, lastMY = 0;
+var lastMX = 0, lastMY = 0;
 var lockTimer = null;
 
-function showPause(v) { pauseEl.classList.toggle('hidden', !v); }
+function showPause(v) {
+  pauseEl.classList.toggle('hidden', !v);
+  // 菜单开合后重新基准化鼠标坐标：下一帧移动只作基准，防止瞬移跳变
+  lastCX = null; lastCY = null;
+}
 
 function enableFallback() {
   if (fallbackMode) return;
   fallbackMode = true;
   clearTimeout(lockTimer);
   if (started && resumeRequested) showPause(false);   // 锁定失败时自动进入游戏，不再卡在菜单
-  toast('已进入拖拽视角模式：按住鼠标拖动转视角');
+  toast('已进入鼠标跟随视角模式：移动鼠标转视角 · 左键挖掘 · 右键放置');
 }
 
 function requestLock() {
@@ -1097,24 +1101,32 @@ function toggleFly() {
 }
 
 var lastCX = null, lastCY = null;
+function inFallbackView() {
+  return started && fallbackMode && !locked && pauseEl.classList.contains('hidden');
+}
 document.addEventListener('mousemove', function(e) {
+  // 先算差值，再更新基准坐标（避免切换瞬间跳变，且始终跟踪最新位置）
+  var dx = e.clientX - lastCX, dy = e.clientY - lastCY;
+  var firstMove = (lastCX === null);
+  lastCX = e.clientX; lastCY = e.clientY;
+  lastMX = e.clientX; lastMY = e.clientY;
+  if (firstMove) return;
   if (locked) {
     // 优先用 movementX/Y；部分环境（预览面板注入鼠标）movement 恒为 0，改用 clientX/Y 差值兜底
-    var dx = e.movementX || 0, dy = e.movementY || 0;
-    if (lastCX !== null && !dx && !dy) { dx = e.clientX - lastCX; dy = e.clientY - lastCY; }
-    lastCX = e.clientX; lastCY = e.clientY;
-    if (dx || dy) {
-      yaw -= dx * 0.0022;
-      pitch -= dy * 0.0022;
+    var mx = e.movementX || 0, my = e.movementY || 0;
+    if (!mx && !my) { mx = dx; my = dy; }
+    if (mx || my) {
+      yaw -= mx * 0.0022;
+      pitch -= my * 0.0022;
       pitch = Math.max(-1.55, Math.min(1.55, pitch));
     }
-  } else if (fallbackMode && dragging) {
-    // 抓取式拖拽：往右拖 → 视角往左转（像拖动整个世界）
-    yaw += (e.clientX - lastMX) * 0.0055;
-    pitch += (e.clientY - lastMY) * 0.0055;
-    pitch = Math.max(-1.55, Math.min(1.55, pitch));
-    if (Math.abs(e.clientX - lastMX) + Math.abs(e.clientY - lastMY) > 4) dragMoved = true;
-    lastMX = e.clientX; lastMY = e.clientY;
+  } else if (inFallbackView()) {
+    // 鼠标跟随视角：不用按住任何键，鼠标移到哪视角转到哪（与鼠标锁定手感一致）
+    if (dx || dy) {
+      yaw -= dx * 0.003;
+      pitch -= dy * 0.003;
+      pitch = Math.max(-1.55, Math.min(1.55, pitch));
+    }
   }
 });
 
@@ -1124,21 +1136,15 @@ document.addEventListener('mousedown', function(e) {
   if (locked) {
     if (e.button === 0) digging = true;
     else if (e.button === 2) { placing = true; tryPlace(); lastPlace = performance.now(); }
-  } else if (fallbackMode && pauseEl.classList.contains('hidden')) {
-    if (e.button === 0) { dragging = true; dragMoved = false; lastMX = e.clientX; lastMY = e.clientY; }
-    else if (e.button === 2) { tryPlace(); }
+  } else if (inFallbackView()) {
+    if (e.button === 0) digging = true;
+    else if (e.button === 2) { placing = true; tryPlace(); lastPlace = performance.now(); }
   } else if (!fallbackMode && e.target === renderer.domElement) {
     requestLock();
   }
 });
 document.addEventListener('mouseup', function(e) {
-  if (e.button === 0) {
-    digging = false;
-    if (fallbackMode && dragging) {
-      dragging = false;
-      if (!dragMoved && target) breakBlock(target);  // 降级模式：单击直接挖
-    }
-  }
+  if (e.button === 0) digging = false;
   if (e.button === 2) placing = false;
 });
 document.addEventListener('contextmenu', function(e) { e.preventDefault(); });
@@ -1240,7 +1246,7 @@ function finish() {
   started = true;
   setLogOn(logOn);   // 同步日志面板初始显示状态
   window.__gameReady = true;
-  hintEl.textContent = '点击「▶ 继续游戏」进入世界（预览窗口建议用拖拽模式）';
+  hintEl.textContent = '点击「▶ 继续游戏」进入世界（预览窗口建议用鼠标跟随模式）';
   hintEl.style.display = 'block';
   addLog('系统', '游戏启动完成');
 }
