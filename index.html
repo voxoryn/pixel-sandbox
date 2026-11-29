@@ -37,6 +37,15 @@
   .slot.sel { border-color:#fff; box-shadow:0 0 0 2px rgba(255,255,255,.35); }
   .slot.sel .bname { display:block; }
 
+  /* ---------- 血量（10 颗心 = 20 点） ---------- */
+  #healthbar { position:absolute; left:50%; bottom:76px; transform:translateX(-50%);
+    display:flex; gap:1px; pointer-events:none; filter:drop-shadow(1px 2px 0 rgba(0,0,0,.75)); }
+  #healthbar .heart { width:20px; height:20px; background-repeat:no-repeat; background-size:20px 20px;
+    image-rendering:pixelated; }
+  #hurtflash { position:absolute; inset:0; pointer-events:none; opacity:0;
+    background:radial-gradient(ellipse at center, rgba(170,0,0,0) 35%, rgba(170,0,0,.72) 100%);
+    transition:opacity .14s linear; }
+
   /* ---------- 操作日志 ---------- */
   #logpanel { position:absolute; left:10px; bottom:10px; width:330px; max-height:190px;
     background:rgba(0,0,0,.55); border:2px solid rgba(255,255,255,.25); padding:6px 8px;
@@ -59,7 +68,7 @@
 
   #wateroverlay { position:absolute; inset:0; background:rgba(25,70,170,.34); display:none; }
 
-  #fallbackHint { position:absolute; left:50%; bottom:80px; transform:translateX(-50%);
+  #fallbackHint { position:absolute; left:50%; bottom:104px; transform:translateX(-50%);
     color:#fff; font-size:12.5px; text-shadow:1px 1px 0 #000; background:rgba(0,0,0,.5);
     padding:6px 14px; border:1px solid rgba(255,255,255,.3); display:none; white-space:nowrap; }
   #btnMenu { position:absolute; right:12px; top:12px; pointer-events:auto; display:none;
@@ -114,12 +123,14 @@
   <div id="crosshair">+</div>
   <div id="digbarwrap"><div id="digbar"></div></div>
   <div id="hotbar"></div>
+  <div id="healthbar"></div>
+  <div id="hurtflash"></div>
   <div id="logpanel"><div id="logtitle">📋 操作日志（L 键开关）</div><div id="loglines"></div></div>
   <div id="debug"></div>
   <div id="toast"></div>
   <div id="hint"></div>
   <div id="wateroverlay"></div>
-  <div id="fallbackHint">🖱 移动鼠标=转视角 · 左键长按=挖掘 · 右键=放置 · 双击画面=锁定鼠标 · Esc=菜单</div>
+  <div id="fallbackHint">🖱 移动鼠标=转视角（移出屏幕仍继续转） · 左键长按=挖掘 · 右键=放置 · 双击画面=锁定鼠标 · Esc=菜单</div>
   <button id="btnMenu">☰ 菜单</button>
 </div>
 
@@ -146,6 +157,7 @@
         · <b>W A S D</b> —— 移动 &nbsp;|&nbsp; <b>Space</b> —— 跳跃 &nbsp;|&nbsp; <b>Shift</b> —— 疾跑<br>
         · <b>F</b> 或 <b>双击 Space</b> —— 飞行模式（Space 升 / Shift 降）<br>
         · <b>1~9 / 0</b> 或 <b>滚轮</b> —— 切换手中方块<br>
+        · <b>血量</b> —— 10 颗心（20 点）；高处摔落 / 长时间潜水会掉血，受伤后缓慢自动回血，归零在出生点重生<br>
         · <b>L</b> —— 操作日志开关 &nbsp;|&nbsp; <b>F3</b> —— 调试信息<br>
         · 世界每 20 秒自动存档（浏览器本地），跨会话保留
       </div>
@@ -832,9 +844,108 @@ function toast(msg) {
 }
 
 // ---------------- 玩家 ----------------
-var player = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), onGround: false, fly: false };
+var MAX_HP = 20;   // 10 颗心，每颗 2 点（对齐 Minecraft）
+var player = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), onGround: false, fly: false, hp: MAX_HP };
 var yaw = 0, pitch = 0;
 var hotbarSel = 0;
+var fallMax = 0;        // 本次下落的最大下落速度（负值）
+var breathTime = 0;     // 头部在水下的时长
+var drownTimer = 0;
+var healTimer = 0;
+var lastDamageAt = -1e9;
+
+// 像素心（16x16，满 / 半 / 空），与方块贴图同为程序化像素画
+var HEART_ROWS = [
+  '0000000000000000',
+  '0011110000111100',
+  '0111111011111110',
+  '0111111111111110',
+  '0111111111111110',
+  '0111111111111110',
+  '0011111111111100',
+  '0001111111111000',
+  '0000111111110000',
+  '0000011111100000',
+  '0000001111000000',
+  '0000000110000000',
+  '0000000000000000'
+];
+function makeHeartURL(kind) {
+  var c = document.createElement('canvas'); c.width = 16; c.height = 16;
+  var g = c.getContext('2d');
+  for (var y = 0; y < HEART_ROWS.length; y++) for (var x = 0; x < 16; x++) {
+    if (HEART_ROWS[y][x] !== '1') continue;
+    var col;
+    if (kind === 'empty' || (kind === 'half' && x >= 8)) col = x < 8 ? '#424242' : '#2c2c2c';
+    else {
+      col = '#d82a2a';
+      if (y <= 3 && x >= 2 && x <= 6) col = '#ff7d6b';
+      else if (y >= 8 && x >= 5 && x <= 10) col = '#a7151c';
+      if (y <= 2 || x <= 1 || x >= 14) col = '#7c1216';
+    }
+    g.fillStyle = col; g.fillRect(x, y, 1, 1);
+  }
+  return c.toDataURL();
+}
+var HEART_URLS = { full: makeHeartURL('full'), half: makeHeartURL('half'), empty: makeHeartURL('empty') };
+var heartEls = [];
+for (var hi = 0; hi < 10; hi++) {
+  var hd = document.createElement('div'); hd.className = 'heart';
+  document.getElementById('healthbar').appendChild(hd); heartEls.push(hd);
+}
+function updateHealthUI() {
+  for (var i = 0; i < 10; i++) {
+    var state = player.hp >= (i + 1) * 2 ? 'full' : (player.hp >= i * 2 + 1 ? 'half' : 'empty');
+    heartEls[i].style.backgroundImage = 'url(' + HEART_URLS[state] + ')';
+  }
+}
+updateHealthUI();
+
+var hurtFlashEl = document.getElementById('hurtflash');
+var hurtTimer = null;
+function flashHurt() {
+  hurtFlashEl.style.opacity = '0.8';
+  clearTimeout(hurtTimer);
+  hurtTimer = setTimeout(function() { hurtFlashEl.style.opacity = '0'; }, 140);
+}
+
+function damage(amount, cause) {
+  if (!started || player.hp <= 0 || amount <= 0) return;
+  player.hp = Math.max(0, player.hp - amount);
+  lastDamageAt = performance.now(); healTimer = 0;
+  flashHurt(); updateHealthUI();
+  addLog('血量', cause + ' -' + amount + ' 点（剩余 ' + player.hp + '/' + MAX_HP + '）');
+  if (player.hp === 0) {
+    addLog('血量', '死亡（' + cause + '）→ 出生点重生');
+    respawn();
+    player.hp = MAX_HP; fallMax = 0; breathTime = 0; drownTimer = 0;
+    updateHealthUI();
+    toast('你死了！已在出生点重生');
+  }
+}
+function heal(amount) {
+  if (player.hp >= MAX_HP || amount <= 0) return;
+  player.hp = Math.min(MAX_HP, player.hp + amount);
+  updateHealthUI();
+}
+function updateHealth(dt) {
+  // 脱离伤害 5 秒后每 2 秒回 1 点（与 MC 自然回血一致）
+  if (player.hp < MAX_HP && performance.now() - lastDamageAt > 5000) {
+    healTimer += dt;
+    if (healTimer >= 2) { healTimer -= 2; heal(1); }
+  }
+  // 头部没入水中 12 秒后开始溺水，每秒 2 点
+  if (eyeInWater() && !player.fly) {
+    breathTime += dt;
+    if (breathTime > 12) {
+      drownTimer += dt;
+      if (drownTimer >= 1) { drownTimer -= 1; damage(2, '溺水'); }
+    }
+  } else {
+    breathTime = Math.max(0, breathTime - dt * 2);
+    drownTimer = 0;
+  }
+}
 
 function collideAxis(axis) {
   var p = player.pos;
@@ -894,12 +1005,22 @@ function updatePlayer(dt) {
     player.vel.y -= 24 * dt;
     if (player.vel.y < -50) player.vel.y = -50;
     if (keys.Space && player.onGround) { player.vel.y = 8.4; player.onGround = false; }
+    if (!player.onGround && player.vel.y < fallMax) fallMax = player.vel.y;
   }
 
+  var wasOnGround = player.onGround;
   player.pos.x += player.vel.x * dt; collideAxis(0);
   player.pos.z += player.vel.z * dt; collideAxis(2);
   player.onGround = false;
   player.pos.y += player.vel.y * dt; collideAxis(1);
+  if (player.onGround) {
+    // 摔落伤害：约 4 格以上开始掉血，速度越快伤害越高（水中/飞行免疫）
+    if (!wasOnGround && !player.fly && !inWater && fallMax < -13.9) {
+      var fallDmg = Math.min(MAX_HP, Math.floor((-fallMax - 12) / 1.8));
+      if (fallDmg > 0) damage(fallDmg, '坠落');
+    }
+    fallMax = 0;
+  }
 
   player.pos.x = Math.max(0.31, Math.min(WX - 0.31, player.pos.x));
   player.pos.z = Math.max(0.31, Math.min(WZ - 0.31, player.pos.z));
@@ -938,6 +1059,7 @@ function respawn() {
   }
   player.pos.set(best.x + 0.5, best.y + 1.02, best.z + 0.5);
   player.vel.set(0, 0, 0);
+  fallMax = 0; breathTime = 0; drownTimer = 0;
 }
 
 // ---------------- 射线拾取（体素 DDA） ----------------
@@ -1076,6 +1198,7 @@ var lockTimer = null;
 function showPause(v) {
   pauseEl.classList.toggle('hidden', !v);
   document.getElementById('btnResume').textContent = started ? '▶ 继续游戏' : '▶ 开始游戏';
+  if (!v) hintEl.style.display = 'none';   // 进入游戏后不再显示“点击开始”提示
   // 菜单开合后重新基准化鼠标坐标：下一帧移动只作基准，防止瞬移跳变
   lastCX = null; lastCY = null;
 }
@@ -1229,6 +1352,8 @@ document.addEventListener('mousemove', function(e) {
       pitch = Math.max(-1.55, Math.min(1.55, pitch));
     }
   } else if (inFallbackView()) {
+    // 回到画面内移动：先取消“飞出屏幕持续转向”
+    if (edgeSpinX || edgeSpinY) endEdgeSpin();
     // 鼠标跟随视角：不用按住任何键，鼠标移到哪视角转到哪（与鼠标锁定手感一致）
     if (dx || dy) {
       yaw -= dx * 0.0026;
@@ -1237,6 +1362,25 @@ document.addEventListener('mousemove', function(e) {
     }
   }
 });
+
+// ---- 鼠标飞出屏幕后，视角继续朝飞出的方向转动（跟随模式专属；锁定模式天然无边界） ----
+var edgeSpinX = 0, edgeSpinY = 0;
+var EDGE_SPIN_RATE = 2.4;   // rad/s，接近正常鼠标移动速度
+function beginEdgeSpin(e) {
+  if (e && typeof e.clientX === 'number') { lastCX = e.clientX; lastCY = e.clientY; }
+  if (!inFallbackView() || lastCX === null) { edgeSpinX = 0; edgeSpinY = 0; return; }
+  var w = window.innerWidth, h = window.innerHeight, m = 60;
+  edgeSpinX = lastCX <= m ? -1 : (lastCX >= w - m ? 1 : 0);
+  edgeSpinY = lastCY <= m ? -1 : (lastCY >= h - m ? 1 : 0);
+}
+function endEdgeSpin() {
+  edgeSpinX = 0; edgeSpinY = 0;
+  lastCX = null; lastCY = null;   // 重新进入画面时重建基准，避免瞬移跳变
+}
+document.addEventListener('mouseleave', beginEdgeSpin);
+document.addEventListener('mouseenter', endEdgeSpin);
+document.addEventListener('mouseout', function(e) { if (!e.relatedTarget) beginEdgeSpin(e); });
+window.addEventListener('blur', endEdgeSpin);
 
 document.addEventListener('mousedown', function(e) {
   if (!started) return;
@@ -1272,7 +1416,7 @@ window.addEventListener('resize', function() {
 function saveWorld(manual) {
   var data = {
     v: 1, seed: SEED, edits: edits, sel: hotbarSel, logOn: logOn,
-    player: { x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: yaw, pitch: pitch, fly: player.fly },
+    player: { x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: yaw, pitch: pitch, fly: player.fly, hp: player.hp },
     savedAt: Date.now()
   };
   try {
@@ -1321,7 +1465,11 @@ function boot() {
       player.pos.set(save.player.x, save.player.y, save.player.z);
       yaw = save.player.yaw || 0; pitch = save.player.pitch || 0;
       player.fly = !!save.player.fly;
+      if (typeof save.player.hp === 'number') {
+        player.hp = save.player.hp > 0 ? Math.max(0, Math.min(MAX_HP, save.player.hp)) : MAX_HP;
+      }
     }
+    updateHealthUI();
     addLog('系统', '已载入世界（种子 ' + SEED + '，' + cnt + ' 处修改）');
   } else {
     genWorld();
@@ -1368,9 +1516,16 @@ function loop() {
   lastT = now;
 
   if (started) {
+    // 鼠标飞出屏幕后按离开方向持续转视角（仅跟随模式；回到画面内由 mousemove 取消）
+    if ((edgeSpinX || edgeSpinY) && inFallbackView()) {
+      yaw -= edgeSpinX * EDGE_SPIN_RATE * dt;
+      pitch -= edgeSpinY * EDGE_SPIN_RATE * dt;
+      pitch = Math.max(-1.55, Math.min(1.55, pitch));
+    }
     var playing = locked || fallbackMode;
     if (playing) {
       updatePlayer(dt);
+      updateHealth(dt);
       updateInteraction(dt, now);
     } else {
       target = null; outline.visible = false; crackBox.visible = false;
@@ -1385,9 +1540,9 @@ function loop() {
     document.getElementById('wateroverlay').style.display = eyeInWater() ? 'block' : 'none';
 
     // 拖拽模式的常驻提示与菜单按钮（仅在该模式下显示）
-    var inFallbackView = started && fallbackMode && !locked && pauseEl.classList.contains('hidden');
-    fallbackHintEl.style.display = inFallbackView ? 'block' : 'none';
-    btnMenuEl.style.display = inFallbackView ? 'block' : 'none';
+    var fallbackViewActive = started && fallbackMode && !locked && pauseEl.classList.contains('hidden');
+    fallbackHintEl.style.display = fallbackViewActive ? 'block' : 'none';
+    btnMenuEl.style.display = fallbackViewActive ? 'block' : 'none';
 
     // 云飘动
     if (cloudTex) cloudTex.offset.x += dt * 0.0018;
@@ -1397,7 +1552,7 @@ function loop() {
     if (fpsTime >= 0.5) { fpsVal = Math.round(fpsCount / fpsTime); fpsCount = 0; fpsTime = 0; }
     if (debugOn) {
       debugEl.innerHTML =
-        'FPS: ' + fpsVal +
+        'FPS: ' + fpsVal + ' | 血量: ' + player.hp + '/' + MAX_HP +
         '<br>位置: ' + player.pos.x.toFixed(1) + ', ' + player.pos.y.toFixed(1) + ', ' + player.pos.z.toFixed(1) +
         '<br>飞行: ' + (player.fly ? '是' : '否') + ' | 目标: ' + (target ? BLOCKS[target.block].name : '无') +
         '<br>三角面: ' + renderer.info.render.triangles + ' | 绘制: ' + renderer.info.render.calls +
@@ -1411,7 +1566,30 @@ function loop() {
 // 调试钩子（供自动化测试读取状态）
 window.__dbg = function() {
   return { started: started, locked: locked, fallbackMode: fallbackMode,
-           yaw: yaw, pitch: pitch, pauseHidden: pauseEl.classList.contains('hidden') };
+           yaw: yaw, pitch: pitch, pauseHidden: pauseEl.classList.contains('hidden'),
+           hp: player.hp, maxHp: MAX_HP, fallMax: fallMax, breathTime: breathTime,
+           hearts: (function() { var a = []; for (var i = 0; i < 10; i++) a.push(player.hp >= (i + 1) * 2 ? 2 : (player.hp >= i * 2 + 1 ? 1 : 0)); return a; })(),
+           heartImages: heartEls.map(function(el) { return !!el.style.backgroundImage; }) };
+};
+// 自动化测试用的状态注入钩子（游戏逻辑不依赖它）
+window.__dbgSet = function(o) {
+  if (!o) return;
+  if (typeof o.hp === 'number') { player.hp = Math.max(0, Math.min(MAX_HP, o.hp)); updateHealthUI(); }
+  if (o.x !== undefined || o.y !== undefined || o.z !== undefined) {
+    player.pos.set(o.x === undefined ? player.pos.x : o.x,
+                   o.y === undefined ? player.pos.y : o.y,
+                   o.z === undefined ? player.pos.z : o.z);
+    player.vel.set(0, 0, 0);
+  }
+  if (typeof o.fallMax === 'number') fallMax = o.fallMax;
+  if (typeof o.breathTime === 'number') breathTime = o.breathTime;
+  if (typeof o.lastDamageAt === 'number') lastDamageAt = o.lastDamageAt;
+  if (typeof o.healTimer === 'number') healTimer = o.healTimer;
+  if (typeof o.eyeInWater === 'boolean') eyeInWater = function() { return o.eyeInWater; };
+};
+window.__dbgCall = function(name, a, b) {
+  if (name === 'damage') damage(a, b || '测试');
+  else if (name === 'save') saveWorld(true);
 };
 
 // 自动存档
