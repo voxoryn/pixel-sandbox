@@ -249,14 +249,22 @@ function mulberry32(a) {
 }
 
 // ---------------- 像素贴图图集（16x16 / 格，程序化生成） ----------------
+// 每格扩为 20x20：16x16 图像 + 四周 2px 边缘填充，供 mipmap 使用（防止远处贴图串色）
+var TILE = 20, PAD = 2;
 var atlas = document.createElement('canvas');
-atlas.width = 64; atlas.height = 64;
+atlas.width = 80; atlas.height = 80;
 var actx = atlas.getContext('2d');
+actx.imageSmoothingEnabled = false;
 
 function drawTile(tile, fn) {
-  var tx = (tile & 3) * 16, ty = (tile >> 2) * 16;
+  var tx = (tile & 3) * TILE + PAD, ty = (tile >> 2) * TILE + PAD;
   var rng = mulberry32(1000 + tile * 7717);
   fn(function(x, y, c) { actx.fillStyle = c; actx.fillRect(tx + x, ty + y, 1, 1); }, rng, tx, ty);
+  // 边缘填充：把 16x16 的四边像素各向外复制 2px
+  actx.drawImage(atlas, tx, ty, 1, 16, tx - PAD, ty, PAD, 16);
+  actx.drawImage(atlas, tx + 15, ty, 1, 16, tx + 16, ty, PAD, 16);
+  actx.drawImage(atlas, tx - PAD, ty, TILE, 1, tx - PAD, ty - PAD, TILE, PAD);
+  actx.drawImage(atlas, tx - PAD, ty + 15, TILE, 1, tx - PAD, ty + 16, TILE, PAD);
 }
 function pick(rng, arr) { return arr[(rng() * arr.length) | 0]; }
 
@@ -266,16 +274,30 @@ var GRAYS  = ['#8a8a8a', '#808080', '#969696', '#757575'];
 var SANDS  = ['#dcd3a0', '#d6cc96', '#e2daac', '#cfc48b'];
 var LEAVES = ['#3e6b27', '#356020', '#47792e', '#2f571c'];
 
-function noiseTile(colors) {
-  return function(px, rng) {
-    for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) px(x, y, pick(rng, colors));
+function noiseTile(colors, scale) {
+  scale = scale || 0.5;
+  return function(px, rng, tx, ty) {
+    for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) {
+      // 双频噪声：大块色斑 + 少量细颗粒，比纯随机更像 MC 的像素纹理
+      var n = vnoise2((x + tx * 2) * scale, (y + ty * 2) * scale) * 0.72 +
+              vnoise2((x + ty * 3) * 1.7, (y + tx * 3) * 1.7) * 0.28;
+      var i = Math.max(0, Math.min(colors.length - 1, (n * colors.length) | 0));
+      if (rng() < 0.09) i = (i + 1) % colors.length;
+      px(x, y, colors[i]);
+    }
   };
 }
 drawTile(0, noiseTile(GREENS));                                   // 草顶
-drawTile(1, function(px, rng) {                                   // 草侧
+drawTile(1, function(px, rng, tx, ty) {                            // 草侧
   for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) {
-    if (y === 0 || (y === 1 && rng() < 0.72) || (y === 2 && rng() < 0.25)) px(x, y, pick(rng, GREENS));
-    else px(x, y, pick(rng, BROWNS));
+    var grass = y === 0 || (y === 1 && rng() < 0.92) || (y === 2 && rng() < 0.42) || (y === 3 && rng() < 0.12);
+    if (grass) {
+      var g = vnoise2((x + tx * 2) * 0.5, (y + ty * 2) * 0.5);
+      px(x, y, GREENS[Math.max(0, Math.min(3, (g * 4) | 0))]);
+    } else {
+      var d = vnoise2((x + tx) * 0.55 + 40, (y + ty) * 0.55 + 40);
+      px(x, y, BROWNS[Math.max(0, Math.min(3, (d * 4) | 0))]);
+    }
   }
 });
 drawTile(2, noiseTile(BROWNS));                                   // 泥土
@@ -293,10 +315,13 @@ drawTile(5, function(px) {                                        // 原木顶�
     px(x, y, d > 7.2 ? '#4e3a1f' : (ring ? '#b8945f' : '#9a7845'));
   }
 });
-drawTile(6, function(px, rng) {                                   // 树叶
+drawTile(6, function(px, rng) {                                   // 树叶（成簇明暗）
   for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) {
-    if (rng() < 0.09) px(x, y, '#1e3a10');
+    var n = vnoise2(x * 0.42 + 3, y * 0.42 + 7);
+    if (n < 0.24) px(x, y, '#2b4d18');
+    else if (n > 0.70) px(x, y, '#4c8230');
     else px(x, y, pick(rng, LEAVES));
+    if (rng() < 0.03) px(x, y, '#1e3a10');
   }
 });
 drawTile(7, noiseTile(SANDS));                                    // 沙子
@@ -325,9 +350,10 @@ drawTile(10, function(px, rng, tx, ty) {                          // 玻璃（�
   for (i = 0; i < 5; i++) { var d = 3 + i; if (d < 15) px(d, 12 - i, 'rgba(255,255,255,0.85)'); }
   px(4, 3, 'rgba(255,255,255,0.7)'); px(5, 2, 'rgba(255,255,255,0.7)');
 });
-drawTile(11, function(px, rng) {                                  // 水
+drawTile(11, function(px, rng) {                                  // 水（细波纹）
   for (var y = 0; y < 16; y++) for (var x = 0; x < 16; x++) {
-    px(x, y, rng() < 0.12 ? 'rgba(90,140,230,0.8)' : 'rgba(47,93,199,0.8)');
+    var w = Math.sin(x * 0.85 + Math.sin(y * 0.55) * 1.3) + Math.cos(y * 0.7 + x * 0.25) * 0.4;
+    px(x, y, w > 0.65 ? 'rgba(102,158,242,0.82)' : (w < -0.75 ? 'rgba(35,76,172,0.82)' : 'rgba(47,93,199,0.82)'));
   }
 });
 drawTile(12, function(px, rng) {                                  // 砖块
@@ -353,7 +379,7 @@ drawTile(15, noiseTile(['#575757', '#3a3a3a', '#444444', '#2e2e2e'])); // 基岩
 function tilePreviewURL(tile) {
   var c = document.createElement('canvas'); c.width = 48; c.height = 48;
   var g = c.getContext('2d'); g.imageSmoothingEnabled = false;
-  g.drawImage(atlas, (tile & 3) * 16, (tile >> 2) * 16, 16, 16, 0, 0, 48, 48);
+  g.drawImage(atlas, (tile & 3) * TILE + PAD, (tile >> 2) * TILE + PAD, 16, 16, 0, 0, 48, 48);
   return c.toDataURL();
 }
 
@@ -440,16 +466,48 @@ var scene = new THREE.Scene();
 var camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.08, 600);
 camera.rotation.order = 'YXZ';
 
+// 天空穹顶：地平线浅蓝 → 天顶深蓝 + 太阳光晕（比纯色背景更有空间感）
+var skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(450, 24, 16),
+  new THREE.ShaderMaterial({
+    uniforms: {
+      skyTop: { value: new THREE.Color(0x4a8ed4) },
+      skyHorizon: { value: new THREE.Color(0xbfe4f5) },
+      sunDir: { value: new THREE.Vector3(0.50, 0.62, 0.35).normalize() }
+    },
+    vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: [
+      'precision mediump float;',
+      'uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunDir;',
+      'varying vec3 vDir;',
+      'void main(){',
+      '  vec3 d = normalize(vDir);',
+      '  float h = clamp(d.y, 0.0, 1.0);',
+      '  vec3 col = mix(skyHorizon, skyTop, pow(h, 0.6));',
+      '  float s = max(dot(d, normalize(sunDir)), 0.0);',
+      '  col += vec3(1.0, 0.88, 0.62) * pow(s, 240.0) * 1.15;',
+      '  col += vec3(1.0, 0.92, 0.72) * pow(s, 14.0) * 0.15;',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n'),
+    side: THREE.BackSide, depthWrite: false, fog: false
+  })
+);
+skyDome.frustumCulled = false;
+scene.add(skyDome);
+
 var atlasTex = new THREE.CanvasTexture(atlas);
-atlasTex.magFilter = THREE.NearestFilter;
-atlasTex.minFilter = THREE.NearestFilter;
-atlasTex.generateMipmaps = false;
+atlasTex.magFilter = THREE.NearestFilter;          // 近处保持锐利像素风
+atlasTex.minFilter = THREE.NearestMipmapLinearFilter; // 远处柔和缩小，消除闪烁/摩尔纹
+atlasTex.generateMipmaps = true;
+atlasTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
 var sharedUniforms = {
   map:      { value: atlasTex },
-  fogColor: { value: new THREE.Color(0x8fcdf0) },
+  fogColor: { value: new THREE.Color(0xa9d8ef) },
   fogNear:  { value: 90 },
-  fogFar:   { value: 175 }
+  fogFar:   { value: 175 },
+  time:     { value: 0 }
 };
 var VS = [
   'attribute float ao;',
@@ -477,11 +535,13 @@ var FS_SOLID = [
 ].join('\n');
 var FS_WATER = [
   'precision highp float;',
-  'uniform sampler2D map; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;',
+  'uniform sampler2D map; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; uniform float time;',
   'varying vec2 vUv; varying float vAo; varying float vLit; varying float vAlpha; varying float vDepth;',
   'void main(){',
-  '  vec4 c = texture2D(map, vUv);',
-  '  vec3 col = c.rgb * vLit * vAo;',
+  '  vec2 uv = vUv + vec2(sin(vUv.y * 22.0 + time * 1.3) * 0.007, cos(vUv.x * 18.0 + time * 1.0) * 0.007);',
+  '  vec4 c = texture2D(map, uv);',
+  '  float shimmer = 0.93 + 0.07 * sin(vUv.x * 26.0 + vUv.y * 15.0 + time * 2.2);',
+  '  vec3 col = c.rgb * vLit * vAo * shimmer;',
   '  col = mix(col, fogColor, smoothstep(fogNear, fogFar, vDepth));',
   '  gl_FragColor = vec4(col, vAlpha * c.a);',
   '}'
@@ -528,7 +588,8 @@ function pushFace(T, x, y, z, F, tile, isWater) {
     if (topOpen && vv[1] === 1) vy = y + 0.875;
     T.pos.push(x + vv[0], vy, z + vv[2]);
     var ul = F.uvs[j][0], vl = F.uvs[j][1];
-    T.uv.push((tx + ul) / 4, (3 - ty + vl) / 4);
+    // 20px 网格 + 2px 填充；v 轴沿用原贴图方向（vl=0 对应图像底行）
+    T.uv.push((tx * TILE + PAD + ul * 16) / 80, (80 - ty * TILE - 18 + vl * 16) / 80);
     T.ao.push(aos[j]);
     T.lit.push(F.light);
     T.alpha.push(isWater ? 0.8 : 1);
@@ -857,7 +918,17 @@ function respawn() {
       var y = WY - 1;
       while (y > 1 && getBlock(x, y, z) === B.AIR) y--;
       var top = getBlock(x, y, z);
-      if (top === B.GRASS || top === B.SAND) best = { x: x, y: y, z: z };
+      if (top !== B.GRASS && top !== B.SAND) continue;
+      // 头顶 3 格 + 周围 5x5 头部高度必须全空，避免出生在相邻树的树冠里
+      var clear = true;
+      for (var ddx = -2; ddx <= 2 && clear; ddx++) for (var ddz = -2; ddz <= 2 && clear; ddz++) {
+        var hh = (ddx === 0 && ddz === 0) ? 3 : 2;
+        for (var k = 1; k <= hh; k++) {
+          var b = getBlock(x + ddx, y + k, z + ddz);
+          if (b !== B.AIR && b !== B.GLASS) { clear = false; break; }
+        }
+      }
+      if (clear) best = { x: x, y: y, z: z };
     }
   }
   if (!best) { // 兜底：中心最高点
@@ -1305,6 +1376,8 @@ function loop() {
       target = null; outline.visible = false; crackBox.visible = false;
     }
     camera.position.set(player.pos.x, player.pos.y + 1.62, player.pos.z);
+    skyDome.position.copy(camera.position);          // 天空跟随相机，永远包住玩家
+    sharedUniforms.time.value = now * 0.001;         // 水面波光动画
     camera.rotation.y = yaw;
     camera.rotation.x = pitch;
 
