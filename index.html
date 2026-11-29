@@ -109,7 +109,7 @@
   <div id="toast"></div>
   <div id="hint"></div>
   <div id="wateroverlay"></div>
-  <div id="fallbackHint">🖱 移动鼠标=转视角 · 左键长按=挖掘 · 右键=放置 · Esc=菜单</div>
+  <div id="fallbackHint">🖱 移动鼠标=转视角 · 左键长按=挖掘 · 右键=放置 · 双击画面=锁定鼠标 · Esc=菜单</div>
   <button id="btnMenu">☰ 菜单</button>
 </div>
 
@@ -118,7 +118,8 @@
     <h1>⛏ 像素沙盒</h1>
     <div class="sub">挖掘 · 建造 · 探索 —— 你的像素世界</div>
     <button id="btnResume">▶ 继续游戏</button>
-    <button id="btnDragMode">🖱 鼠标跟随视角模式（免鼠标锁定，推荐预览窗口使用）</button>
+    <button id="btnLockMode">🔒 指针锁定模式（无边缘限制，推荐新标签页）</button>
+    <button id="btnDragMode">🖱 鼠标跟随视角模式（预览窗口使用）</button>
     <button id="btnSave">💾 手动存档</button>
     <button id="btnExportLog">📄 导出操作日志 (.txt)</button>
     <label class="switchline"><input type="checkbox" id="chkLog" checked> 记录操作日志（游戏内 L 键切换）</label>
@@ -134,7 +135,7 @@
       · <b>L</b> —— 操作日志开关 &nbsp;|&nbsp; <b>F3</b> —— 调试信息<br>
       · 世界每 20 秒自动存档（浏览器本地），跨会话保留
     </div>
-    <div id="newtabnote">提示：若鼠标锁定不可用，会自动进入鼠标跟随视角——移动鼠标即转视角、左键长按挖掘、右键放置。</div>
+    <div id="newtabnote">提示：推荐在新标签页打开后用「🔒 指针锁定」——光标隐藏、视角无边缘限制（和我的世界一样）。预览窗口里若锁定不可用，会自动进入鼠标跟随模式。</div>
   </div>
 </div>
 
@@ -1044,6 +1045,18 @@ document.getElementById('btnDragMode').addEventListener('click', function() {
   fallbackMode = true;
   showPause(false);
 });
+// 标准沙盒游戏做法：重试真正的指针锁定（光标隐藏、相对位移、无屏幕边缘限制）
+function requestTrueLock() {
+  ensureAudio();
+  fallbackMode = false;
+  requestLock();
+  toast('正在请求鼠标锁定…（按 Esc 可退出）');
+}
+document.getElementById('btnLockMode').addEventListener('click', requestTrueLock);
+// 跟随模式下双击画面也可切回指针锁定，无需打开菜单
+renderer.domElement.addEventListener('dblclick', function() {
+  if (started && fallbackMode && !locked && pauseEl.classList.contains('hidden')) requestTrueLock();
+});
 btnMenuEl.addEventListener('click', function() { showPause(true); });
 document.getElementById('btnSave').addEventListener('click', function() {
   saveWorld(true);
@@ -1110,21 +1123,23 @@ document.addEventListener('mousemove', function(e) {
   var firstMove = (lastCX === null);
   lastCX = e.clientX; lastCY = e.clientY;
   lastMX = e.clientX; lastMY = e.clientY;
-  if (firstMove) return;
+  var hasMovement = !!(e.movementX || e.movementY);
+  // 只在需要坐标差值兜底时才忽略首帧（避免基准未建立时跳变）；真实 movementX/Y 永不丢弃
+  if (firstMove && !hasMovement) return;
   if (locked) {
     // 优先用 movementX/Y；部分环境（预览面板注入鼠标）movement 恒为 0，改用 clientX/Y 差值兜底
     var mx = e.movementX || 0, my = e.movementY || 0;
     if (!mx && !my) { mx = dx; my = dy; }
     if (mx || my) {
-      yaw -= mx * 0.0022;
-      pitch -= my * 0.0022;
+      yaw -= mx * 0.0026;
+      pitch -= my * 0.0026;
       pitch = Math.max(-1.55, Math.min(1.55, pitch));
     }
   } else if (inFallbackView()) {
     // 鼠标跟随视角：不用按住任何键，鼠标移到哪视角转到哪（与鼠标锁定手感一致）
     if (dx || dy) {
-      yaw -= dx * 0.003;
-      pitch -= dy * 0.003;
+      yaw -= dx * 0.0026;
+      pitch -= dy * 0.0026;
       pitch = Math.max(-1.55, Math.min(1.55, pitch));
     }
   }
