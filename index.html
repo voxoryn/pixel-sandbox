@@ -71,16 +71,26 @@
   .overlay { position:fixed; inset:0; background:rgba(10,10,14,.72); z-index:50;
     display:flex; align-items:center; justify-content:center; }
   .hidden { display:none !important; }
-  #pausebox { background:#3a3a3a; border:3px solid #1c1c1c; box-shadow:inset 0 0 0 2px #5c5c5c, 0 10px 40px rgba(0,0,0,.6);
-    padding:26px 34px; width:440px; max-height:92vh; overflow:auto; color:#eee; }
-  #pausebox h1 { font-size:24px; color:#8fce5a; text-shadow:2px 2px 0 #233c12; text-align:center; letter-spacing:3px; margin-bottom:4px; }
-  #pausebox .sub { text-align:center; font-size:12px; color:#9a9a9a; margin-bottom:16px; }
-  #pausebox button { display:block; width:100%; margin:8px 0; padding:10px 0; font-family:inherit;
-    font-size:15px; font-weight:bold; color:#fff; background:#6f6f6f; cursor:pointer;
+  /* 开始界面：开始按钮绝对居中，其余设置收进底部可展开面板 */
+  #startTitle { position:absolute; top:9vh; left:50%; transform:translateX(-50%); text-align:center; width:92vw; }
+  #startTitle h1 { font-size:26px; color:#8fce5a; text-shadow:2px 2px 0 #233c12; letter-spacing:3px; margin:0 0 4px; }
+  #startTitle .sub { font-size:12px; color:#9a9a9a; }
+  #btnResume { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    width:280px; max-width:78vw; padding:18px 0; font-family:inherit; font-size:20px; font-weight:bold;
+    color:#fff; background:#6f8f4a; cursor:pointer; border:3px solid #1c1c1c;
+    box-shadow:inset 3px 3px 0 #a9d07a, inset -3px -3px 0 #3f5c26, 0 8px 24px rgba(0,0,0,.5); }
+  #btnResume:hover { background:#7fa355; }
+  #btnResume:active { box-shadow:inset -3px -3px 0 #a9d07a, inset 3px 3px 0 #3f5c26; }
+  #menuSettings { position:absolute; left:50%; bottom:80px; transform:translateX(-50%);
+    width:440px; max-width:92vw; max-height:34vh; overflow:auto; }
+  #menuSettings button { display:block; width:100%; margin:6px 0; padding:9px 0; font-family:inherit;
+    font-size:14px; font-weight:bold; color:#fff; background:#6f6f6f; cursor:pointer;
     border:2px solid #000; box-shadow:inset 2px 2px 0 #9f9f9f, inset -2px -2px 0 #4a4a4a; }
-  #pausebox button:hover { background:#7d8f5c; }
-  #pausebox button:active { box-shadow:inset -2px -2px 0 #9f9f9f, inset 2px 2px 0 #4a4a4a; }
-  #pausebox button.danger { background:#8f4a4a; box-shadow:inset 2px 2px 0 #b96a6a, inset -2px -2px 0 #5c2c2c; }
+  #menuSettings button:hover { background:#7d8f5c; }
+  #menuSettings button:active { box-shadow:inset -2px -2px 0 #9f9f9f, inset 2px 2px 0 #4a4a4a; }
+  #menuSettings button#btnSettingsToggle { background:#444; font-size:13px; padding:7px 0; }
+  #menuSettings button.danger { background:#8f4a4a; box-shadow:inset 2px 2px 0 #b96a6a, inset -2px -2px 0 #5c2c2c; }
+  #settingsPanel { background:rgba(30,30,34,.88); border:2px solid #555; padding:4px 10px 10px; max-height:40vh; overflow:auto; }
   .switchline { display:flex; align-items:center; gap:8px; font-size:14px; margin:10px 0; cursor:pointer; }
   .switchline input { width:16px; height:16px; cursor:pointer; }
   #controlsHelp { margin-top:14px; font-size:12.5px; line-height:1.9; color:#cfcfcf;
@@ -114,28 +124,33 @@
 </div>
 
 <div id="pause" class="overlay hidden">
-  <div id="pausebox">
+  <div id="startTitle">
     <h1>⛏ 像素沙盒</h1>
     <div class="sub">挖掘 · 建造 · 探索 —— 你的像素世界</div>
-    <button id="btnResume">▶ 继续游戏</button>
-    <button id="btnLockMode">🔒 指针锁定模式（无边缘限制，推荐新标签页）</button>
-    <button id="btnDragMode">🖱 鼠标跟随视角模式（预览窗口使用）</button>
-    <button id="btnSave">💾 手动存档</button>
-    <button id="btnExportLog">📄 导出操作日志 (.txt)</button>
-    <label class="switchline"><input type="checkbox" id="chkLog" checked> 记录操作日志（游戏内 L 键切换）</label>
-    <button id="btnReset" class="danger">🗑 重置世界（清除存档）</button>
-    <div id="controlsHelp">
-      <b>操作说明</b><br>
-      · 鼠标 —— 转动视角<br>
-      · <b>左键长按</b> —— 挖掘方块（不同方块硬度不同）<br>
-      · <b>右键</b> —— 放置当前选中的方块<br>
-      · <b>W A S D</b> —— 移动 &nbsp;|&nbsp; <b>Space</b> —— 跳跃 &nbsp;|&nbsp; <b>Shift</b> —— 疾跑<br>
-      · <b>F</b> 或 <b>双击 Space</b> —— 飞行模式（Space 升 / Shift 降）<br>
-      · <b>1~9 / 0</b> 或 <b>滚轮</b> —— 切换手中方块<br>
-      · <b>L</b> —— 操作日志开关 &nbsp;|&nbsp; <b>F3</b> —— 调试信息<br>
-      · 世界每 20 秒自动存档（浏览器本地），跨会话保留
+  </div>
+  <button id="btnResume">▶ 开始游戏</button>
+  <div id="menuSettings">
+    <button id="btnSettingsToggle">⚙ 设置 / 操作说明（点击展开）</button>
+    <div id="settingsPanel" style="display:none">
+      <button id="btnLockMode">🔒 指针锁定模式（无边缘限制，推荐新标签页）</button>
+      <button id="btnDragMode">🖱 鼠标跟随视角模式（预览窗口使用）</button>
+      <button id="btnSave">💾 手动存档</button>
+      <button id="btnExportLog">📄 导出操作日志 (.txt)</button>
+      <label class="switchline"><input type="checkbox" id="chkLog" checked> 记录操作日志（游戏内 L 键切换）</label>
+      <button id="btnReset" class="danger">🗑 重置世界（清除存档）</button>
+      <div id="controlsHelp">
+        <b>操作说明</b><br>
+        · 鼠标 —— 转动视角<br>
+        · <b>左键长按</b> —— 挖掘方块（不同方块硬度不同）<br>
+        · <b>右键</b> —— 放置当前选中的方块<br>
+        · <b>W A S D</b> —— 移动 &nbsp;|&nbsp; <b>Space</b> —— 跳跃 &nbsp;|&nbsp; <b>Shift</b> —— 疾跑<br>
+        · <b>F</b> 或 <b>双击 Space</b> —— 飞行模式（Space 升 / Shift 降）<br>
+        · <b>1~9 / 0</b> 或 <b>滚轮</b> —— 切换手中方块<br>
+        · <b>L</b> —— 操作日志开关 &nbsp;|&nbsp; <b>F3</b> —— 调试信息<br>
+        · 世界每 20 秒自动存档（浏览器本地），跨会话保留
+      </div>
+      <div id="newtabnote">提示：推荐在新标签页打开后用「🔒 指针锁定」——光标隐藏、视角无边缘限制（和我的世界一样）。预览窗口里若锁定不可用，会自动进入鼠标跟随模式。</div>
     </div>
-    <div id="newtabnote">提示：推荐在新标签页打开后用「🔒 指针锁定」——光标隐藏、视角无边缘限制（和我的世界一样）。预览窗口里若锁定不可用，会自动进入鼠标跟随模式。</div>
   </div>
 </div>
 
@@ -989,6 +1004,7 @@ var lockTimer = null;
 
 function showPause(v) {
   pauseEl.classList.toggle('hidden', !v);
+  document.getElementById('btnResume').textContent = started ? '▶ 继续游戏' : '▶ 开始游戏';
   // 菜单开合后重新基准化鼠标坐标：下一帧移动只作基准，防止瞬移跳变
   lastCX = null; lastCY = null;
 }
@@ -1038,6 +1054,12 @@ document.getElementById('btnResume').addEventListener('click', function() {
   ensureAudio();
   if (fallbackMode) { showPause(false); }
   else requestLock();
+});
+document.getElementById('btnSettingsToggle').addEventListener('click', function() {
+  var panel = document.getElementById('settingsPanel');
+  var open = panel.style.display !== 'none';
+  panel.style.display = open ? 'none' : 'block';
+  this.textContent = open ? '⚙ 设置 / 操作说明（点击展开）' : '⚙ 设置 / 操作说明（点击收起）';
 });
 document.getElementById('btnDragMode').addEventListener('click', function() {
   ensureAudio();
@@ -1261,7 +1283,7 @@ function finish() {
   started = true;
   setLogOn(logOn);   // 同步日志面板初始显示状态
   window.__gameReady = true;
-  hintEl.textContent = '点击「▶ 继续游戏」进入世界（预览窗口建议用鼠标跟随模式）';
+  hintEl.textContent = '点击屏幕中央的「▶ 开始游戏」进入世界';
   hintEl.style.display = 'block';
   addLog('系统', '游戏启动完成');
 }
